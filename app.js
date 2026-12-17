@@ -1,7 +1,7 @@
 (function () {
   'use strict';
 
-  const API_URL = 'https://weak.footybite.info.pl/api/schedule';
+  const API_URL = '/api/schedule';
   const CACHE_KEY = 'se_schedule_cache_v5';
   const CACHE_TTL = 10 * 60 * 1000; // 10 minutes
   const WATCH_PAGE = 'watch.html';
@@ -464,22 +464,10 @@
     });
   }
 
-  async function fetchSchedule() {
-    const encoded = encodeURIComponent(API_URL);
-
-    const endpoints = [
-      API_URL,
-      'https://api.codetabs.com/v1/proxy?quest=' + encoded,
-      'https://corsproxy.io/?' + encoded,
-      'https://api.allorigins.win/raw?url=' + encoded
-    ];
-
-    return await Promise.any(endpoints.map(function (url) {
-      return fetchJsonWithTimeout(url, 7000).then(function (data) {
-        if (!data) throw new Error('Empty');
-        return data;
-      });
-    }));
+    async function fetchSchedule() {
+    const res = await fetch(API_URL + '?t=' + Date.now(), { cache: 'no-store' });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    return await res.json();
   }
 
   async function loadHome(force) {
