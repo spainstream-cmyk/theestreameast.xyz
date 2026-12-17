@@ -2,7 +2,8 @@
   'use strict';
 
   const API_URL = 'https://weak.footybite.info.pl/api/schedule';
-  const CACHE_KEY = 'se_schedule_cache_v4';
+  const CACHE_KEY = 'se_schedule_cache_v5';
+  const CACHE_TTL = 10 * 60 * 1000; // 10 minutes
   const WATCH_PAGE = 'watch.html';
 
   const SPORTS = [
@@ -19,11 +20,13 @@
 
   const state = {
     events: [],
+    days: [],
     selectedDay: null,
     sport: 'all',
     query: '',
     liveOnly: false,
-    loaded: false
+    loaded: false,
+    fetching: false
   };
 
   const $ = (sel, root) => (root || document).querySelector(sel);
@@ -417,14 +420,17 @@
 
     $$('.nav-link[data-nav-sport]').forEach(function (link) {
       const key = link.getAttribute('data-nav-sport');
-      link.classList.toggle('is-active', key === state.sport && !state.liveOnly || key === 'live' && state.liveOnly);
+      link.classList.toggle('is-active', (key === state.sport && !state.liveOnly) || (key === 'live' && state.liveOnly));
     });
   }
 
   function readCache() {
     try {
       const raw = localStorage.getItem(CACHE_KEY);
-      return raw ? JSON.parse(raw) : null;
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || !parsed.data) return null;
+      return parsed;
     } catch (err) {
       return null;
     }
@@ -432,29 +438,69 @@
 
   function writeCache(payload) {
     try {
-      localStorage.setItem(CACHE_KEY, JSON.stringify(payload));
+      localStorage.setItem(CACHE_KEY, JSON.stringify({ ts: Date.now(), data: payload }));
     } catch (err) {}
   }
 
-  async function getJson(url) {
-    const res = await fetch(url, { cache: 'no-store' });
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    return res.json();
+  function fetchJsonWithTimeout(url, ms) {
+    return new Promise(function (resolve, reject) {
+      const controller = new AbortController();
+      const timer = setTimeout(function () {
+        controller.abort();
+        reject(new Error('Timeout'));
+      }, ms || 7000);
+
+      fetch(url, { cache: 'no-store', signal: controller.signal })
+        .then(function (res) {
+          clearTimeout(timer);
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          return res.json();
+        })
+        .then(resolve)
+        .catch(function (err) {
+          clearTimeout(timer);
+          reject(err);
+        });
+    });
   }
 
   async function fetchSchedule() {
-    try {
-      return await getJson(API_URL);
-    } catch (err) {
-      const proxy = 'https://api.allorigins.win/raw?url=' + encodeURIComponent(API_URL);
-      return await getJson(proxy);
-    }
+    const encoded = encodeURIComponent(API_URL);
+
+    const endpoints = [
+      API_URL,
+      'https://api.codetabs.com/v1/proxy?quest=' + encoded,
+      'https://corsproxy.io/?' + encoded,
+      'https://api.allorigins.win/raw?url=' + encoded
+    ];
+
+    return await Promise.any(endpoints.map(function (url) {
+      return fetchJsonWithTimeout(url, 7000).then(function (data) {
+        if (!data) throw new Error('Empty');
+        return data;
+      });
+    }));
   }
 
-  async function loadHome() {
+  async function loadHome(force) {
     const box = $('#scheduleList');
-    if (!box) return;
+    if (!box || state.fetching) return;
 
+    // 1. Show cache IMMEDIATELY if available
+    if (!state.loaded) {
+      const cached = readCache();
+      if (cached && cached.data) {
+        state.events = normaliseApi(cached.data);
+        state.loaded = true;
+        renderAll();
+        // If cache is fresh (< CACHE_TTL) and not forced, fetch in background quietly
+        if (!force && (Date.now() - (cached.ts || 0)) < CACHE_TTL) {
+          // still refresh in background after a short delay
+        }
+      }
+    }
+
+    state.fetching = true;
     try {
       const payload = await fetchSchedule();
       writeCache(payload);
@@ -462,18 +508,15 @@
       state.loaded = true;
       renderAll();
     } catch (err) {
-      const cached = readCache();
-      if (cached) {
-        state.events = normaliseApi(cached);
-        state.loaded = true;
-        renderAll();
-      } else {
+      if (!state.loaded) {
         box.innerHTML =
           '<div class="empty-state">' +
             '<strong>Could not load the schedule</strong>' +
-            'The schedule API is not responding right now. Please refresh in a moment.' +
+            'The schedule API is slow or not responding right now. Please press Refresh in a moment.' +
           '</div>';
       }
+    } finally {
+      state.fetching = false;
     }
   }
 
@@ -523,7 +566,7 @@
     if (refresh) {
       refresh.addEventListener('click', async function () {
         refresh.classList.add('is-loading');
-        await loadHome();
+        await loadHome(true);
         refresh.classList.remove('is-loading');
       });
     }
@@ -555,8 +598,8 @@
     if (!$('#scheduleList')) return;
     readInitialFilters();
     bindHomeEvents();
-    await loadHome();
-    setInterval(loadHome, 60000);
+    await loadHome(false);
+    setInterval(function () { loadHome(false); }, 60000);
   }
 
   /* Watch page */
@@ -646,26 +689,19 @@
 
   function recordFor(e, side) {
     const raw = e.raw || {};
-    const homeKeys = ['homeRecord', 'homeTeamRecord', 'home_record', 'homeTeamRecord'];
-    const awayKeys = ['awayRecord', 'awayTeamRecord', 'away_record'];
+    const keys = side === 'home'
+      ? ['homeRecord', 'homeTeamRecord', 'home_record']
+      : ['awayRecord', 'awayTeamRecord', 'away_record'];
 
-    if (side === 'home') {
-      for (let i = 0; i < homeKeys.length; i++) {
-        if (raw[homeKeys[i]]) return raw[homeKeys[i]];
-      }
-    } else {
-      for (let i = 0; i < awayKeys.length; i++) {
-        if (raw[awayKeys[i]]) return raw[awayKeys[i]];
-      }
+    for (let i = 0; i < keys.length; i++) {
+      if (raw[keys[i]]) return raw[keys[i]];
     }
-
     return '';
   }
 
   function formFor(e, side) {
     const raw = e.raw || {};
-    const key = side === 'home' ? 'homeForm' : 'awayForm';
-    const value = raw[key];
+    const value = raw[side === 'home' ? 'homeForm' : 'awayForm'];
     return Array.isArray(value) ? value : [];
   }
 
@@ -751,7 +787,7 @@
     if (!box) return;
 
     const raw = e.raw || {};
-    let leaders = raw.leaders || raw.statLeaders || raw.stats && raw.stats.leaders;
+    let leaders = raw.leaders || raw.statLeaders || (raw.stats && raw.stats.leaders);
 
     if (Array.isArray(leaders) && leaders.length) {
       box.innerHTML = leaders.slice(0, 6).map(function (item) {
@@ -864,10 +900,6 @@
     if (meta) {
       meta.setAttribute('content', 'Watch ' + title + ' on Streameast Live. ' + (e.league || 'Sports') + ' schedule, local start time, stream sources and match information.');
     }
-    const canonical = document.querySelector('link[rel="canonical"]');
-    if (canonical) {
-      canonical.setAttribute('href', 'https://theestreameast.xyz/watch.html?id=' + encodeURIComponent(e.id));
-    }
 
     const leagueName = $('#watchLeagueName');
     const leagueIcon = $('#watchLeagueIcon');
@@ -923,30 +955,34 @@
     const params = new URLSearchParams(window.location.search);
     const id = params.get('id') || params.get('event') || '';
 
-    let payload;
+    // Try cache first for instant paint
+    let payload = null;
+    const cached = readCache();
+    if (cached && cached.data) {
+      payload = cached.data;
+      const events = normaliseApi(payload);
+      let event = events.find(function (e) { return String(e.id) === String(id); });
+      if (!event) event = events.find(isLiveEvent);
+      if (!event) event = events[0];
+      if (event) renderWatchPage(event, events);
+    }
+
     try {
-      payload = await fetchSchedule();
-      writeCache(payload);
+      const fresh = await fetchSchedule();
+      writeCache(fresh);
+      payload = fresh;
+      const events = normaliseApi(payload);
+      if (!events.length) {
+        if (!cached) watchError('No events found');
+        return;
+      }
+      let event = events.find(function (e) { return String(e.id) === String(id); });
+      if (!event) event = events.find(isLiveEvent);
+      if (!event) event = events[0];
+      renderWatchPage(event, events);
     } catch (err) {
-      payload = readCache();
+      if (!payload) watchError('Could not load this match');
     }
-
-    if (!payload) {
-      watchError('Could not load this match');
-      return;
-    }
-
-    const events = normaliseApi(payload);
-    if (!events.length) {
-      watchError('No events found');
-      return;
-    }
-
-    let event = events.find(function (e) { return String(e.id) === String(id); });
-    if (!event) event = events.find(isLiveEvent);
-    if (!event) event = events[0];
-
-    renderWatchPage(event, events);
   }
 
   function bindWatchEvents() {
