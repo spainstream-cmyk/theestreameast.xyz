@@ -560,16 +560,47 @@
     }
   }
 
-  function readInitialFilters() {
+    function readInitialFilters() {
     const params = new URLSearchParams(window.location.search);
     const sport = params.get('sport') || params.get('filter') || 'all';
-    const q = params.get('q') || '';
+    let q = (params.get('q') || '').trim();
     const live = params.get('live');
+
+    // Keyword links ko sahi sport filter mein map karein
+    const lowQ = q.toLowerCase();
+    if (lowQ) {
+      if (lowQ.includes('nfl') || lowQ.includes('redditnfl')) {
+        state.sport = 'nfl';
+        q = '';
+      } else if (lowQ.includes('nba')) {
+        state.sport = 'nba';
+        q = '';
+      } else if (lowQ.includes('soccer')) {
+        state.sport = 'soccer';
+        q = '';
+      } else if (lowQ.includes('ufc') || lowQ.includes('mma') || lowQ.includes('box')) {
+        state.sport = 'fight';
+        q = '';
+      } else if (lowQ.includes('live')) {
+        state.liveOnly = true;
+        state.sport = 'all';
+        q = '';
+      } else if (
+        lowQ.includes('streameast') ||
+        lowQ.includes('methstreams') ||
+        lowQ.includes('crackstreams') ||
+        lowQ.includes('buffstreams') ||
+        lowQ.includes('totlasportek')
+      ) {
+        state.sport = 'all';
+        q = '';
+      }
+    }
 
     if (sport === 'live') {
       state.liveOnly = true;
       state.sport = 'all';
-    } else if (SPORTS.some(function (s) { return s.key === sport; })) {
+    } else if (!q && SPORTS.some(function (s) { return s.key === sport; })) {
       state.sport = sport;
     }
 
